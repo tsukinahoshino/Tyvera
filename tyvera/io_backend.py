@@ -92,7 +92,6 @@ class IOBackend:
         callbacks = self._watches.get(stream)
         if callbacks is None:
             callbacks = _SocketCallbacks()
-            self._watches[stream] = callbacks
         if event == selectors.EVENT_READ:
             if callbacks.readable is not None:
                 raise RuntimeError("a read operation is already pending for this connection")
@@ -104,6 +103,7 @@ class IOBackend:
         else:
             raise ValueError("unsupported readiness event")
         self._update_watch(stream, callbacks)
+        self._watches[stream] = callbacks
 
     def unwatch(self, stream: socket.socket, event: int, callback: Callable[[], None] | None = None) -> None:
         callbacks = self._watches.get(stream)
