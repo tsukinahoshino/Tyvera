@@ -62,6 +62,11 @@ stores, minor/full collection, and survivor promotion. The native IR does not
 allocate these objects yet, and deterministic ownership for external resources
 has not been implemented.
 
+`src/runtime/task.rs` contains an early cooperative executor prototype for Rust
+futures. It provides typed join handles, task wakeups, and a stalled-queue
+result instead of spinning. It is not connected to Tyvera IR or native code and
+does not yet provide structured task groups, cancellation scopes, or channels.
+
 `src/resolver.rs` loads and parses a source import graph. The type checker and
 scalar native back end resolve eligible public function calls across that
 graph. Use `tyvera modules <entry.tyv>` to inspect dependency order.

@@ -19,7 +19,9 @@ This is **not yet a complete compiler**. Cross-module checking currently
 supports calls to public functions whose signatures use built-in or otherwise
 module-independent types. Imported types, constants, re-exports, generic type
 checking, integration of the runtime and heap with compiled programs,
-concurrency, and the standard library remain to be implemented.
+language-level structured concurrency, and the standard library remain to be
+implemented. The Rust runtime crate has an early cooperative executor and heap
+prototype, neither of which is yet used by compiled Tyvera programs.
 `tyvera parse` checks syntax only. `tyvera check` validates local rules and
 public imported function calls with module-independent signatures. `tyvera run`
 JIT-compiles the supported integer, floating-point, Boolean, local-variable,

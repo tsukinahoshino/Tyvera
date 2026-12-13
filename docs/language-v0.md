@@ -158,8 +158,10 @@ executable. The first runtime target is a cooperative scheduler; parallel
 execution requires a later memory-model revision.
 
 The memory and concurrency rules above are design commitments, not implemented
-guarantees in front-end draft 0.1. The current tool can parse and check local
-modules plus eligible public scalar function calls across imports. It can JIT
-run, emit host-native objects, and link a Windows x64 console executable for
-the supported scalar subset with root `fn main() -> Int`. Other target linkers
-and the memory, task, channel, and standard-library runtime are not integrated.
+guarantees in front-end draft 0.1. The Rust runtime crate has early heap and
+cooperative-executor prototypes, but they are not integrated with Tyvera IR or
+compiled programs. The current tool can parse and check local modules plus
+eligible public scalar function calls across imports. It can JIT run, emit
+host-native objects, and link a Windows x64 console executable for the
+supported scalar subset with root `fn main() -> Int`. Other target linkers,
+language-level tasks and channels, and the standard library are not integrated.
