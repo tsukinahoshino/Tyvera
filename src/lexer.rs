@@ -215,23 +215,13 @@ impl<'a> Scanner<'a> {
     }
 
     fn scan_number(&mut self, start: usize) {
-        while self
-            .byte()
-            .is_some_and(|byte| byte.is_ascii_digit() || byte == b'_')
-        {
-            self.advance();
-        }
+        self.scan_digit_sequence(true);
 
         let mut is_float = false;
         if self.byte() == Some(b'.') && self.byte_after(1).is_some_and(|b| b.is_ascii_digit()) {
             is_float = true;
             self.advance();
-            while self
-                .byte()
-                .is_some_and(|byte| byte.is_ascii_digit() || byte == b'_')
-            {
-                self.advance();
-            }
+            self.scan_digit_sequence(false);
         }
 
         if matches!(self.byte(), Some(b'e' | b'E')) {
@@ -240,14 +230,7 @@ impl<'a> Scanner<'a> {
             if matches!(self.byte(), Some(b'+' | b'-')) {
                 self.advance();
             }
-            let exponent_start = self.offset;
-            while self
-                .byte()
-                .is_some_and(|byte| byte.is_ascii_digit() || byte == b'_')
-            {
-                self.advance();
-            }
-            if exponent_start == self.offset {
+            if !self.scan_digit_sequence(false) {
                 self.error("expected digits in exponent", start);
             }
         }
@@ -261,6 +244,30 @@ impl<'a> Scanner<'a> {
             },
             start,
         );
+    }
+
+    /// Scan one decimal digit group and require every separator to sit
+    /// between two digits. Returns whether the group contained a digit.
+    fn scan_digit_sequence(&mut self, previous_digit_consumed: bool) -> bool {
+        let mut saw_digit = previous_digit_consumed;
+        let mut previous_was_separator = false;
+        while let Some(byte) = self.byte() {
+            if byte.is_ascii_digit() {
+                saw_digit = true;
+                previous_was_separator = false;
+                self.advance();
+            } else if byte == b'_' {
+                let next_is_digit = self.byte_after(1).is_some_and(|next| next.is_ascii_digit());
+                if !saw_digit || previous_was_separator || !next_is_digit {
+                    self.error("numeric separator '_' must be between digits", self.offset);
+                }
+                previous_was_separator = true;
+                self.advance();
+            } else {
+                break;
+            }
+        }
+        saw_digit
     }
 
     fn scan_string(&mut self, start: usize) {
@@ -333,20 +340,32 @@ mod tests {
         assert!(matches!(&tokens[6].kind, TokenKind::String(value) if value == "hé"));
         assert!(tokens.iter().any(|token| token.kind == TokenKind::Arrow));
         assert!(tokens.iter().any(|token| token.kind == TokenKind::AndAnd));
-        assert!(
-            tokens
-                .iter()
-                .any(|token| token.kind == TokenKind::BangEqual)
-        );
+        assert!(tokens
+            .iter()
+            .any(|token| token.kind == TokenKind::BangEqual));
     }
 
     #[test]
     fn skips_line_and_block_comments_and_lexes_numbers() {
-        let tokens = lex("12 3.5e-2 // rest\n/* block */ 7_000").unwrap();
+        let tokens = lex("12 3.5e-2 // rest\n/* block */ 7_000 1_234.5_6e7_8").unwrap();
         assert!(matches!(&tokens[0].kind, TokenKind::Integer(value) if value == "12"));
         assert!(matches!(&tokens[1].kind, TokenKind::Float(value) if value == "3.5e-2"));
         assert!(matches!(&tokens[2].kind, TokenKind::Integer(value) if value == "7_000"));
-        assert!(matches!(tokens[3].kind, TokenKind::Eof));
+        assert!(matches!(&tokens[3].kind, TokenKind::Float(value) if value == "1_234.5_6e7_8"));
+        assert!(matches!(tokens[4].kind, TokenKind::Eof));
+    }
+
+    #[test]
+    fn rejects_numeric_separators_outside_digit_boundaries() {
+        for source in ["1_", "2__3", "4.5_", "6e_2", "7e+_8"] {
+            let errors = lex(source).unwrap_err();
+            assert!(
+                errors
+                    .iter()
+                    .any(|error| error.message == "numeric separator '_' must be between digits"),
+                "expected a separator diagnostic for {source:?}, got {errors:?}"
+            );
+        }
     }
 
     #[test]

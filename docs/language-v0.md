@@ -113,10 +113,12 @@ Operators, from weakest to strongest:
 ## Lexical rules
 
 Whitespace is insignificant between tokens. `//` begins a line comment and
-`/* ... */` a non-nested block comment. Numeric separators use `_`; decimal
-fractions and `e`/`E` exponents are supported. Strings use double quotes and
-the escapes `\n`, `\r`, `\t`, `\0`, `\"`, and `\\`. Newlines are not
-allowed inside a string literal.
+`/* ... */` a non-nested block comment. Decimal fractions and `e`/`E`
+exponents are supported. A numeric separator `_` is permitted only between
+two digits within the same integer, fractional, or exponent digit sequence;
+leading, trailing, and repeated separators are errors. Strings use double
+quotes and the escapes `\n`, `\r`, `\t`, `\0`, `\"`, and `\\`. Newlines
+are not allowed inside a string literal.
 
 ## Initial semantic commitments
 
