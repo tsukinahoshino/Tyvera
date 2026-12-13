@@ -36,7 +36,8 @@ impl Executor {
     /// Run a root future and return its value.
     ///
     /// If every runnable task is waiting and no waker has queued another turn,
-    /// this returns [`RunError::Stalled`] instead of busy-spinning.
+    /// this drops the executor's pending task futures and returns
+    /// [`RunError::Stalled`] instead of busy-spinning.
     pub fn run<F, T>(&mut self, future: F) -> Result<T, RunError>
     where
         F: Future<Output = T> + Send + 'static,
@@ -45,11 +46,12 @@ impl Executor {
         let root = self.spawner().spawn(future);
         loop {
             if let Some(output) = root.take_result() {
-                return Ok(output);
+                return output.map_err(|_| RunError::Cancelled);
             }
 
             let next = lock(&self.scheduler.ready).pop_front();
             let Some(task) = next else {
+                self.scheduler.cancel_pending();
                 return Err(RunError::Stalled);
             };
             task.poll();
@@ -75,11 +77,12 @@ impl Spawner {
             waker: None,
         }));
         let task_result = Arc::clone(&result);
+        let abort_result = Arc::clone(&result);
         let wrapped = async move {
             let value = future.await;
             let wake = {
                 let mut state = lock(&task_result);
-                state.value = Some(value);
+                state.value = Some(Ok(value));
                 state.waker.take()
             };
             if let Some(waker) = wake {
@@ -89,9 +92,24 @@ impl Spawner {
 
         let task = Arc::new(Task {
             future: Mutex::new(Some(Box::pin(wrapped))),
+            on_abort: Mutex::new(Some(Box::new(move || {
+                let wake = {
+                    let mut state = lock(&abort_result);
+                    state.value = Some(Err(TaskCancelled));
+                    state.waker.take()
+                };
+                if let Some(waker) = wake {
+                    waker.wake();
+                }
+            }))),
             scheduler: Arc::downgrade(&self.scheduler),
             queued: AtomicBool::new(false),
         });
+        {
+            let mut tasks = lock(&self.scheduler.tasks);
+            tasks.retain(|task| task.strong_count() > 0);
+            tasks.push(Arc::downgrade(&task));
+        }
         task.schedule();
 
         JoinHandle { result }
@@ -104,7 +122,7 @@ pub struct JoinHandle<T> {
 }
 
 impl<T: Send + 'static> Future for JoinHandle<T> {
-    type Output = T;
+    type Output = Result<T, TaskCancelled>;
 
     fn poll(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Self::Output> {
         let mut state = lock(&self.get_mut().result);
@@ -118,23 +136,47 @@ impl<T: Send + 'static> Future for JoinHandle<T> {
 }
 
 impl<T> JoinHandle<T> {
-    fn take_result(&self) -> Option<T> {
+    fn take_result(&self) -> Option<Result<T, TaskCancelled>> {
         lock(&self.result).value.take()
     }
 }
 
 struct JoinState<T> {
-    value: Option<T>,
+    value: Option<Result<T, TaskCancelled>>,
     waker: Option<Waker>,
 }
 
 #[derive(Default)]
 struct Scheduler {
     ready: Mutex<VecDeque<Arc<Task>>>,
+    tasks: Mutex<Vec<Weak<Task>>>,
+}
+
+impl Scheduler {
+    fn cancel_pending(&self) {
+        let tasks = {
+            let mut registered = lock(&self.tasks);
+            let live = registered
+                .iter()
+                .filter_map(Weak::upgrade)
+                .collect::<Vec<_>>();
+            registered.clear();
+            live
+        };
+        lock(&self.ready).clear();
+        for task in tasks {
+            lock(&task.future).take();
+            if let Some(on_abort) = lock(&task.on_abort).take() {
+                on_abort();
+            }
+        }
+        lock(&self.ready).clear();
+    }
 }
 
 struct Task {
     future: Mutex<Option<BoxTaskFuture>>,
+    on_abort: Mutex<Option<Box<dyn FnOnce() + Send + 'static>>>,
     scheduler: Weak<Scheduler>,
     queued: AtomicBool,
 }
@@ -161,6 +203,7 @@ impl Task {
         };
         if future.as_mut().poll(&mut context).is_ready() {
             slot.take();
+            lock(&self.on_abort).take();
         }
     }
 }
@@ -175,11 +218,26 @@ impl Wake for Task {
     }
 }
 
-/// The executor has no runnable task capable of completing the root future.
+/// A task or executor run could not complete normally.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RunError {
+    /// The executor has no runnable task capable of completing the root future.
     Stalled,
+    /// The root task was cancelled before it returned a value.
+    Cancelled,
 }
+
+/// A task was cancelled before it returned a value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TaskCancelled;
+
+impl std::fmt::Display for TaskCancelled {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("task cancelled")
+    }
+}
+
+impl std::error::Error for TaskCancelled {}
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
@@ -198,7 +256,7 @@ mod tests {
         let result = executor
             .run(async move {
                 let child = spawner.spawn(async { 41_i64 });
-                child.await + 1
+                child.await.unwrap() + 1
             })
             .unwrap();
 
@@ -234,5 +292,51 @@ mod tests {
             executor.run(std::future::pending::<()>()),
             Err(RunError::Stalled)
         );
+    }
+
+    #[test]
+    fn drops_a_pending_future_that_retains_its_waker_on_stall() {
+        use std::sync::atomic::AtomicBool;
+
+        struct RetainWaker {
+            waker: Option<Waker>,
+            dropped: Arc<AtomicBool>,
+        }
+
+        impl Future for RetainWaker {
+            type Output = ();
+
+            fn poll(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<()> {
+                self.get_mut().waker = Some(context.waker().clone());
+                Poll::Pending
+            }
+        }
+
+        impl Drop for RetainWaker {
+            fn drop(&mut self) {
+                self.dropped.store(true, Ordering::Release);
+            }
+        }
+
+        let dropped = Arc::new(AtomicBool::new(false));
+        let mut executor = Executor::new();
+        assert_eq!(
+            executor.run(RetainWaker {
+                waker: None,
+                dropped: Arc::clone(&dropped),
+            }),
+            Err(RunError::Stalled)
+        );
+        assert!(dropped.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn resolves_join_handles_when_the_executor_cancels_pending_tasks() {
+        let mut executor = Executor::new();
+        let pending = executor.spawner().spawn(std::future::pending::<()>());
+
+        executor.scheduler.cancel_pending();
+
+        assert_eq!(executor.run(pending), Ok(Err(TaskCancelled)));
     }
 }
